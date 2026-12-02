@@ -20,10 +20,10 @@ from ui.bulletin import BulletinHelper
 from ui.settings import Header, Input, Selector, Switch, Text
 
 __id__ = "rc_button"
-__name__ = "Кнопка /rc"
-__description__ = "Кнопка команды вместо поля сообщения. Удерживай для выбора интервала, нажми Aa для обычного ввода."
+__name__ = "RC Button"
+__description__ = "Отправляй команду одним нажатием. Удерживай кнопку, чтобы настроить повтор, или нажми Aa, чтобы написать сообщение."
 __author__ = "Local"
-__version__ = "2.0.13"
+__version__ = "2.0.14"
 __app_version__ = ">=13.1.1"
 __sdk_version__ = ">=1.4.4.3"
 __category__ = ["chats", "appearance"]
@@ -31,8 +31,7 @@ __category__ = ["chats", "appearance"]
 PRESET_COMMANDS = ("/rc", "/rct", "/fm", "/lh", "/lc", "/tw", "/propose")
 CUSTOM_LABEL = "Своя команда…"
 
-# (label, seconds); 0 = disabled. First item is the default.
-# A trailing "custom seconds" entry is appended at runtime (see CUSTOM_INTERVAL_INDEX).
+# В настройках хранится номер пункта, поэтому порядок готовых интервалов важен.
 AUTO_INTERVALS = (
     ("Выключено", 0),
     ("Каждые 30 секунд", 30),
@@ -43,15 +42,12 @@ AUTO_INTERVALS = (
     ("Каждые 30 минут", 1800),
 )
 
-# Index of the synthetic "custom seconds" entry (len(AUTO_INTERVALS)).
 CUSTOM_INTERVAL_INDEX = len(AUTO_INTERVALS)
 CUSTOM_INTERVAL_LABEL = "Своё время…"
 
-# Lower bound for the custom interval: 0.05 s keeps the scheduler usable.
 MIN_CUSTOM_SECONDS = 0.05
-CUSTOM_MAX_SECONDS = 2592000  # 30 дней — верхняя граница разумного
+CUSTOM_MAX_SECONDS = 30 * 24 * 60 * 60
 
-# (label, factor): единицы «Своего времени», выбор после ввода числа.
 CUSTOM_UNITS = (
     ("Секунды", 1),
     ("Минуты", 60),
@@ -91,9 +87,6 @@ class InlinePositionListener(dynamic_proxy(ViewTreeObserver.OnPreDrawListener)):
         self.plugin, self.state = plugin, state
 
     def onPreDraw(self):
-        # Per-frame work stays cheap: full relayout only in input mode, where
-        # animated native controls move the switch. Command mode only verifies
-        # that Telegram has not restored the hidden panel without a layout.
         if self.plugin.active:
             self.plugin.predraw(self.state)
         return True
@@ -115,7 +108,7 @@ class RcButtonPlugin(BasePlugin):
         self.hook_all_methods(chat_class, "onResume", ResumeHook(self))
         self.add_menu_item(MenuItemData(
             menu_type=MenuItemType.CHAT_ACTION_MENU,
-            text="Кнопка /rc: включить / выключить здесь",
+            text="RC Button: включить / выключить здесь",
             icon="msg_bot",
             on_click=self.toggle_chat,
         ))
@@ -152,7 +145,7 @@ class RcButtonPlugin(BasePlugin):
             ),
             Selector(
                 key="command_mode", text="Команда кнопки",
-                default=list(PRESET_COMMANDS).index("/rc"),
+                default=PRESET_COMMANDS.index("/rc"),
                 items=[cmd + (" (по умолчанию)" if cmd == "/rc" else "") for cmd in PRESET_COMMANDS] + [CUSTOM_LABEL],
                 on_change=self.command_mode_changed,
             ),
@@ -204,20 +197,17 @@ class RcButtonPlugin(BasePlugin):
         run_on_ui_thread(refresh)
 
     def command(self):
-        fallback = list(PRESET_COMMANDS).index("/rc")
-        index = self.get_setting("command_mode", fallback)
         try:
-            index = int(index)
+            index = int(self.get_setting("command_mode", PRESET_COMMANDS.index("/rc")))
         except (TypeError, ValueError):
-            index = fallback
-        if index == len(PRESET_COMMANDS):  # «Своя команда…»
-            value = str(self.get_setting("custom_command", "/rc") or "").strip()
-            if len(value) >= 2 and value.startswith("/"):
-                return value
             return "/rc"
-        if not 0 <= index < len(PRESET_COMMANDS):
-            index = fallback
-        return PRESET_COMMANDS[index]
+        if 0 <= index < len(PRESET_COMMANDS):
+            return PRESET_COMMANDS[index]
+        if index == len(PRESET_COMMANDS):
+            command = str(self.get_setting("custom_command", "") or "").strip()
+            if len(command) >= 2 and command.startswith("/"):
+                return command
+        return "/rc"
 
     def command_mode_changed(self, index):
         if int(index) == len(PRESET_COMMANDS) and not str(self.get_setting("custom_command", "") or "").strip():
@@ -246,14 +236,15 @@ class RcButtonPlugin(BasePlugin):
             run_on_ui_thread(self.show_custom_input)
         self.settings_changed()
 
-    # ── Авто-режим ────────────────────────────────────────────────────────
-
-    def auto_seconds(self):
+    def _interval_index(self):
         try:
-            index = int(self.get_setting("auto_interval", 0))
+            return int(self.get_setting("auto_interval", 0))
         except (TypeError, ValueError):
             return 0
-        if index == CUSTOM_INTERVAL_INDEX:  # «Своё время…»
+
+    def auto_seconds(self):
+        index = self._interval_index()
+        if index == CUSTOM_INTERVAL_INDEX:
             return self.custom_seconds()
         if not 0 <= index < len(AUTO_INTERVALS):
             return 0
@@ -855,11 +846,7 @@ class RcButtonPlugin(BasePlugin):
         if activity is None:
             self.show_input(state)
             return True
-        current_index = self.get_setting("auto_interval", 0)
-        try:
-            current_index = int(current_index)
-        except (TypeError, ValueError):
-            current_index = 0
+        current_index = self._interval_index()
 
         def pick(builder, which):
             if not self.active or not self.is_current_state(state):
@@ -999,13 +986,15 @@ class RcButtonPlugin(BasePlugin):
         return native_dialog
 
     def _dialog_closed(self, dialog):
-        # Dismissal of the number field may arrive after the units dialog opens.
-        if self._interval_dialog is dialog:
-            self._interval_dialog = None
-            if self.active:
-                for state in self.states.values():
-                    self._set_position_tracking(state, True)
-                self.refresh_views()
+        # Первое окно может сообщить о закрытии, когда уже открыт выбор единиц.
+        if self._interval_dialog is not dialog:
+            return
+        self._interval_dialog = None
+        if not self.active:
+            return
+        for state in self.states.values():
+            self._set_position_tracking(state, True)
+        self.refresh_views()
 
     def _build_custom_field(self, context):
         from android.text import InputType
@@ -1028,8 +1017,8 @@ class RcButtonPlugin(BasePlugin):
         # setInputType(NUMBER) would also install a locale-specific DigitsKeyListener.
         field.setInputType(InputType.TYPE_CLASS_TEXT)
         field.setSingleLine(True)
-        # Single-line mode lays text out on a very wide scrolling line. Center the
-        # digits within the actual field so drawing them doesn't need a scroll offset.
+        # setSingleLine включает прокрутку. Без этой строки центрированные цифры
+        # на сборке 72379 появлялись с задержкой.
         field.setHorizontallyScrolling(False)
         field.setRawInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL)
         stored = str(self.get_setting("auto_custom_seconds", "") or "")
@@ -1065,11 +1054,7 @@ class RcButtonPlugin(BasePlugin):
         return message if len(message) <= 90 else "…" + message[-89:]
 
     def cancel_custom_interval(self):
-        try:
-            mode = int(self.get_setting("auto_interval", 0))
-        except (TypeError, ValueError):
-            mode = 0
-        if mode == CUSTOM_INTERVAL_INDEX:
+        if self._interval_index() == CUSTOM_INTERVAL_INDEX:
             self.set_setting("auto_interval", 0)
         self.set_setting("auto_custom_seconds", "", reload_settings=True)
         self.settings_changed()
