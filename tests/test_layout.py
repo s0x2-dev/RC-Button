@@ -1,4 +1,4 @@
-"""Desktop regression checks for layout/state; Android rendering needs a device."""
+"""Проверки разметки и состояния плагина без телефона. Отрисовку Android они не проверяют."""
 import ast
 from pathlib import Path
 from types import SimpleNamespace
@@ -141,7 +141,7 @@ class ViewDouble:
         return SimpleNamespace(measureText=lambda text: 90)
 
     def getLocationInWindow(self, position):
-        # Android includes a view's pivot-scale transform in window coordinates.
+        # Android возвращает координаты в окне с учётом масштаба элемента.
         position[0] = self.x + (1 - self.scaleX) * self.width / 2
         position[1] = self.y + (1 - self.scaleY) * self.height / 2
         parent = self.parent
@@ -167,8 +167,7 @@ class OutlineDouble:
 
 
 class LayoutTest(unittest.TestCase):
-    # Strict doubles: mirror the real SDK dataclass fields so that an unknown
-    # kwarg in create_settings() raises TypeError exactly like on the phone.
+    # Лишний аргумент настройки должен вызвать TypeError, как в настоящем SDK.
     REQUIRED_SWITCH = {"key", "text", "default", "subtext", "icon", "on_change"}
     REQUIRED_SELECTOR = {"key", "text", "default", "items", "icon", "on_change"}
     REQUIRED_INPUT = {"key", "text", "default", "subtext", "icon", "on_change"}
@@ -177,7 +176,7 @@ class LayoutTest(unittest.TestCase):
     def _strict_double(self, kwargs, allowed):
         unknown = set(kwargs) - allowed
         if unknown:
-            raise TypeError(f"unknown setting fields: {sorted(unknown)}")
+            raise TypeError(f"Неизвестные поля настройки: {sorted(unknown)}")
         return SimpleNamespace(**kwargs)
 
     def test_native_surface_switch_and_cleanup(self):
@@ -230,8 +229,6 @@ class LayoutTest(unittest.TestCase):
                 set_title=lambda title: None, set_items=lambda items, listener: None,
                 set_negative_button=lambda text, listener: None, show=lambda: None,
                 dismiss=lambda: None),
-            # Strict SDK dataclass doubles: an unknown kwarg must raise TypeError,
-            # exactly like the real dataclasses, so settings bugs surface in tests.
             "Header": lambda text: SimpleNamespace(text=text, type="header"),
             "Switch": lambda **kw: self._strict_double(kw, self.REQUIRED_SWITCH),
             "Selector": lambda **kw: self._strict_double(kw, self.REQUIRED_SELECTOR),
@@ -243,7 +240,7 @@ class LayoutTest(unittest.TestCase):
             "MIN_CUSTOM_SECONDS": 0.05,
             "CUSTOM_UNITS": (("Секунды", 1), ("Минуты", 60), ("Часы", 3600)),
             "CUSTOM_MAX_SECONDS": 2592000,
-            "run_on_ui_thread": None,  # replaced per-plugin in settings test
+            "run_on_ui_thread": None,
             "Theme": SimpleNamespace(getColor=lambda key: key,
                                      key_dialogTextBlack=6, key_dialogTextGray2=7, key_dialogButton=8,
                                      key_windowBackgroundWhiteInputField=9, key_windowBackgroundWhiteInputFieldActivated=10,
@@ -277,7 +274,7 @@ class LayoutTest(unittest.TestCase):
         plugin.get_setting = lambda key, default=None: animated if key == "animations" else storage.get(key, default)
         plugin.set_setting = lambda key, value, reload_settings=False: storage.__setitem__(key, value)
         plugin.logger = SimpleNamespace(exception=lambda message: self.fail(message))
-        # Deterministic auto-mode scheduler: callbacks land in a pending list.
+        # Время в тестах не идёт само: каждый таймер запускаем вручную.
         scheduled = []
         timer_id = [0]
 
@@ -354,15 +351,14 @@ class LayoutTest(unittest.TestCase):
             self.assertEqual((slot.alpha, panel.alpha), (1, 1))
             self.assertEqual(toggle.color, -1)
             self.assertEqual(toggle.background[1], -14513710)
-            # Telegram may replace native right margins when controls change.
+            # Telegram сам меняет правый отступ при смене кнопок.
             edit.params.rightMargin = 52
             plugin.update_view(owner)
             self.assertEqual(edit.params.rightMargin, 88)
             self.assertEqual(toggle.bounds, (214, 8, 246, 40))
             plugin.update_view(owner)
             self.assertEqual(edit.params.rightMargin, 88)
-            # Expanded/collapsed bot menu and stale edit bounds must never move
-            # the switch away from the attachment slot or over its hit region.
+            # Меню бота меняет ширину поля, но переключатель должен остаться перед скрепкой.
             edit.x, edit.width = 60, 220
             plugin.update_view(owner)
             self.assertEqual(toggle.bounds, (214, 8, 246, 40))
@@ -403,9 +399,9 @@ class LayoutTest(unittest.TestCase):
         self.assertFalse(menu.expanded)
         for _ in range(8):
             plugin.update_view(owner)
-        self.assertFalse(menu.expanded, "Menu must not oscillate after collapse")
+        self.assertFalse(menu.expanded, "Меню само раскрылось после сворачивания")
         self.assertLessEqual(edit.x + edit.width, toggle.bounds[0])
-        # A genuinely wider viewport restores the expanded native menu.
+        # Теперь место освободилось за счёт ширины поля, а не свёрнутого меню.
         edit.x = 20
         edit.setLayoutParams(edit.params)
         plugin.update_view(owner)
@@ -414,9 +410,8 @@ class LayoutTest(unittest.TestCase):
         self.assertFalse(menu.expanded)
         plugin.toggle_input(state)
         AnimatorDouble.flush()
-        self.assertTrue(menu.expanded, "Leaving input restores the menu")
+        self.assertTrue(menu.expanded, "При выходе из режима ввода меню осталось свёрнутым")
         plugin.show_input(state)
-        # Cleanup cancels decorative animation without changing the committed mode.
         plugin.restore(state, remove=True)
         AnimatorDouble.flush()
         if animated:
@@ -438,7 +433,7 @@ class LayoutTest(unittest.TestCase):
         self.assertEqual(storage["chat_modes"], {"0:123": "input"})
         plugin.remove_view(owner)
 
-        # A fresh plugin instance reads persistent SDK settings on first layout.
+        # Новый экземпляр получает настройки от предыдущего запуска.
         plugin = self.make_plugin(storage=storage)
         owner, panel, edit, _ = self.make_owner()
         state = plugin.make_state(owner, edit, "0:123")
@@ -446,7 +441,7 @@ class LayoutTest(unittest.TestCase):
         plugin.update_view(owner)
         self.assertTrue(state["manual_input"])
         self.assertEqual(panel.alpha, 1)
-        self.assertEqual(self.keyboard_requests, [], "Restoring input must not open the keyboard")
+        self.assertEqual(self.keyboard_requests, [], "При восстановлении поля клавиатура открылась сама")
         self.assertFalse(plugin.preferred_input("1:123"))
         self.assertFalse(plugin.preferred_input("0:456"))
         plugin.toggle_input(state)
@@ -483,8 +478,7 @@ class LayoutTest(unittest.TestCase):
             self.assertEqual(state["toggle"].visibility, ViewDouble.VISIBLE)
             self.assertEqual(edit.params.rightMargin, 40)
             self.assertLessEqual(edit.x + edit.width, send_bounds[0])
-            # Native margins may grow while the send pill expands; the switch
-            # must recapture them instead of fighting the native layout.
+            # При расширении кнопки отправки Telegram может увеличить отступ поля.
             edit.params.rightMargin = 60
             plugin.update_view(owner)
             self.assertEqual(edit.params.rightMargin, 60)
@@ -492,8 +486,7 @@ class LayoutTest(unittest.TestCase):
             edit.params.rightMargin = 40
         self.assertEqual((panel.scaleX, panel.scaleY), (1.0, 1.0))
         plugin.toggle_input(state)
-        # Restore returns the last natively chosen margin (recaptured when
-        # Telegram rewrote it), not a plugin-invented value.
+        # Восстанавливается последний отступ, заданный самим Telegram.
         self.assertEqual(edit.params.rightMargin, 40)
 
     def test_fast_switches_commit_before_animation_and_restore_touch_targets(self):
@@ -526,14 +519,11 @@ class LayoutTest(unittest.TestCase):
         state = plugin.make_state(owner, edit, "0:123")
         plugin.update_view(owner)
         expected_button = state["button"].bounds
-        # Command mode is cheap: only a Telegram side effect that restores the
-        # hidden panel without a layout pass gets re-hidden; bounds repairs
-        # there belong to the layout hook, not the per-frame path.
+        # Telegram снова показал панель, не вызвав onLayout.
         state["panel"].visibility = ViewDouble.VISIBLE
         self.assertTrue(state["position_listener"].onPreDraw())
         self.assertEqual(state["panel"].visibility, ViewDouble.INVISIBLE)
         self.assertEqual(state["button"].bounds, expected_button)
-        # Input mode: parent relayouts are repaired before drawing.
         plugin.show_input(state)
         state["toggle"].layout(0, 0, 48, 48)
         self.assertTrue(state["position_listener"].onPreDraw())
@@ -542,7 +532,7 @@ class LayoutTest(unittest.TestCase):
         before = state["toggle"].measure_count
         for _ in range(8):
             state["position_listener"].onPreDraw()
-        self.assertEqual(state["toggle"].measure_count, before, "unchanged frames should not remeasure")
+        self.assertEqual(state["toggle"].measure_count, before, "Размеры пересчитаны, хотя разметка не менялась")
 
     def test_release_guards_haptics_and_command_validation(self):
         plugin = self.make_plugin(storage={"haptics": True})
@@ -554,17 +544,14 @@ class LayoutTest(unittest.TestCase):
         plugin.get_setting = lambda key, default=None: False if key == "haptics" else None
         plugin.send_command(state)
         self.assertEqual(state["button"].haptics, 1)
-        # make_plugin stubs command(); validation needs the real method.
+        # У экземпляра из make_plugin метод command подменён.
         validator = self.plugin_class()
         validator.logger = plugin.logger
-        # Preset selector: default is /rc, index maps to the preset list.
         validator.get_setting = lambda key, default=None: 3 if key == "command_mode" else None
         self.assertEqual(validator.command(), "/lh")
-        # Out-of-range and malformed selector values fall back to /rc.
         for bad in (99, -1, "abc", None):
             validator.get_setting = lambda key, default=None, value=bad: value if key == "command_mode" else None
             self.assertEqual(validator.command(), "/rc")
-        # Custom mode uses the text field only when it is a valid command.
         custom_index = len(self.namespace["PRESET_COMMANDS"])
         valid_custom, invalid_custom = "/custom_cmd", "custom_cmd"
         validator.get_setting = lambda key, default=None: (custom_index if key == "command_mode" else valid_custom if key == "custom_command" else None)
@@ -573,21 +560,18 @@ class LayoutTest(unittest.TestCase):
         self.assertEqual(validator.command(), "/rc")
 
     def test_auto_mode_timer_dialog_and_lifecycle(self):
-        storage = {"auto_interval": 1}  # 30 seconds
+        storage = {"auto_interval": 1}  # 30 секунд
         plugin = self.make_plugin(storage=storage)
         owner, _, edit, _ = self.make_owner()
         state = plugin.make_state(owner, edit, "0:123")
-        # Command mode with auto enabled schedules the first tick.
         plugin.update_view(state["owner"])
         self.assertEqual(len(plugin._auto_scheduled), 1)
         timer = plugin._auto_scheduled[-1]
         self.assertEqual(timer.delay, 30000)
-        # Input mode cancels the timer; back to command mode re-arms it.
         plugin.show_input(state)
         self.assertFalse(timer.active)
         plugin.toggle_input(state)
         self.assertEqual(len(plugin._auto_scheduled), 2)
-        # Tick sends exactly one command and re-arms itself.
         sent = []
         owner.setCommand = lambda *args: sent.append(args)
         timer2 = plugin._auto_scheduled[-1]
@@ -595,39 +579,34 @@ class LayoutTest(unittest.TestCase):
         self.assertEqual(len(sent), 1)
         self.assertEqual(len(plugin._auto_scheduled), 3)
         self.assertEqual(plugin._auto_scheduled[-1].delay, 30000)
-        # Disabled interval stops the cycle.
         storage["auto_interval"] = 0
         plugin._auto_scheduled[-1].callback()
         self.assertEqual(len(sent), 1)
         self.assertEqual(len(plugin._auto_scheduled), 3)
-        # Chat closed: tick reschedules a short retry instead of sending.
+        # В скрытом чате таймер ждёт следующей проверки и не отправляет команду.
         owner.isShown = lambda: False
         storage["auto_interval"] = 1
         plugin.update_view(owner)
         timers = [token for token in plugin._auto_scheduled if token.active]
-        timers[-1].callback()  # tick while the chat is not on screen
+        timers[-1].callback()
         self.assertEqual(len(sent), 1)
         retry = [token for token in plugin._auto_scheduled if token.active and token.delay == 5000]
-        self.assertTrue(retry, "closed chat must schedule a 5 s retry")
-        # Cleanup cancels the pending timer.
+        self.assertTrue(retry, "Для скрытого чата не назначена повторная проверка через 5 секунд")
         plugin.remove_view(owner)
         self.assertFalse(plugin._auto_scheduled[-1].active)
 
     def test_settings_screen_and_long_press_dialog(self):
-        # create_settings must build with the strict doubles: an unknown field
-        # (e.g. Selector(subtext=...)) raises TypeError exactly like on device.
         plugin = self.make_plugin()
         settings = plugin.create_settings()
         keys = [getattr(item, "key", None) for item in settings]
         self.assertIn("auto_interval", keys)
         self.assertIn("auto_visible_only", keys)
         self.assertIn("all_chats", keys)
-        self.assertIn("command_mode", keys)  # existing selector still present
+        self.assertIn("command_mode", keys)
         self.assertIn("custom_command", keys)
         auto_selector = next(item for item in settings if getattr(item, "key", None) == "auto_interval")
         self.assertEqual(len(auto_selector.items), len(self.namespace["AUTO_INTERVALS"]) + 1)
 
-        # Long-press menu: builds the dialog and applies the picked interval.
         owner, _, edit, _ = self.make_owner()
         state = plugin.make_state(owner, edit, "0:123")
         dialogs = []
@@ -646,21 +625,20 @@ class LayoutTest(unittest.TestCase):
 
         plugin.set_setting("auto_interval", 1)
         plugin.show_long_press_menu(state)
-        self.assertEqual(len(dialogs), 1, "dialog must be constructed")
+        self.assertEqual(len(dialogs), 1)
         items, listener = dialogs[0]
         self.assertEqual(len(items), len(self.namespace["AUTO_INTERVALS"]) + 1)
-        self.assertIn("• включено", items[1], "current interval must be marked")
+        self.assertIn("• включено", items[1])
         self.assertNotIn("• включено", items[0])
 
-        listener(None, 0)  # pick "Выключено"
+        listener(None, 0)  # «Выключено»
         self.assertEqual(plugin.get_setting("auto_interval"), 0)
 
-        listener(None, 1)  # pick 30 s interval: persists and arms the timer
+        listener(None, 1)  # «Каждые 30 секунд»
         self.assertEqual(plugin.get_setting("auto_interval"), 1)
-        self.assertTrue(plugin._auto_scheduled, "arming must schedule a tick")
+        self.assertTrue(plugin._auto_scheduled, "После выбора интервала таймер не запустился")
 
     def test_custom_fraction_delay_is_integer_ms(self):
-        # Java runOnUIThread takes a long: fractional seconds must land as int ms.
         storage = {"auto_interval": 2, "auto_custom_seconds": "0.25"}
         plugin = self.make_plugin(storage=storage)
         owner, _, edit, _ = self.make_owner()
@@ -670,7 +648,6 @@ class LayoutTest(unittest.TestCase):
         timer = plugin._auto_scheduled[-1]
         self.assertEqual(timer.delay, 250)
         self.assertIsInstance(timer.delay, int)
-        # Comma input parses too; tick re-arms with integer milliseconds.
         storage["auto_custom_seconds"] = "0,5"
         plugin.auto_tick(state)
         rearm = plugin._auto_scheduled[-1]
@@ -719,7 +696,7 @@ class LayoutTest(unittest.TestCase):
             with self.subTest(api=api):
                 self.namespace["Build"].VERSION.SDK_INT = api
                 field = Mock()
-                del field.setCursorColor  # Plain Android EditText has no Telegram styling methods.
+                del field.setCursorColor  # У обычного EditText нет этого метода Telegram.
                 input_type = SimpleNamespace(TYPE_CLASS_TEXT=1, TYPE_CLASS_NUMBER=2, TYPE_NUMBER_FLAG_DECIMAL=8192)
                 modules = {"org.telegram.ui.Components": SimpleNamespace(),
                            "android.widget": SimpleNamespace(EditText=lambda context: field),
@@ -767,7 +744,7 @@ class LayoutTest(unittest.TestCase):
         with patch.object(owner, "getEditField", wraps=owner.getEditField) as get_edit:
             for _ in range(3):
                 plugin.update_view(owner)
-                self.assertTrue(listener.onPreDraw())  # a notification already in flight
+                self.assertTrue(listener.onPreDraw())  # Вызов уже стоял в очереди.
             get_edit.assert_not_called()
             self.assertIsNone(state["auto_timer"])
         plugin._dialog_closed(units)
@@ -827,7 +804,7 @@ class LayoutTest(unittest.TestCase):
         field.requestFocus.assert_called_once_with()
         number.get_dialog().getWindow.return_value.setSoftInputMode.assert_called_once_with(5 | 16)
         self.assertFalse(old_timer.active)
-        number.closed(number)  # back / touch outside
+        number.closed(number)  # «Назад» или касание за пределами окна.
         field.getText.assert_not_called()
         self.assertEqual(state["auto_timer"].delay, 250)
         plugin.show_long_press_menu(state)
@@ -845,11 +822,11 @@ class LayoutTest(unittest.TestCase):
         units.show.assert_called_once_with()
         number.dismiss.assert_called_once_with()
         units.get_dialog().getWindow.assert_not_called()
-        number.closed(number)  # Android delivers dismissal after the next dialog appeared
+        number.closed(number)  # Второе окно уже открыто, когда приходит событие от первого.
         old_timer.callback()
         self.assertIs(plugin._interval_dialog, units)
         self.assertIsNone(state["auto_timer"])
-        units.closed(units)  # back from units leaves the previous interval intact
+        units.closed(units)  # Возврат без выбора единиц.
         resumed = state["auto_timer"]
         self.assertEqual(resumed.delay, 250)
         old_timer.callback()
@@ -877,7 +854,7 @@ class LayoutTest(unittest.TestCase):
         self.assertEqual(storage["auto_custom_seconds"], "")
         self.assertIsNone(state["auto_timer"])
         plugin.show_custom_input()
-        plugin.remove_view(owner)  # destruction during editing must not reattach a listener
+        plugin.remove_view(owner)  # Чат закрыли, пока редактор интервала ещё открыт.
         self.namespace["get_last_fragment"] = lambda: None
         dialogs[-1].closed(dialogs[-1])
         self.assertNotIn("position_listener", state)
@@ -984,7 +961,7 @@ class LayoutTest(unittest.TestCase):
         owner.getSlowModeTimer = lambda: None
         owner.isShown = lambda: False
         storage["auto_visible_only"] = False
-        plugin.send_command(state)  # manual tap must still require a visible view
+        plugin.send_command(state)  # Ручное нажатие допустимо только для видимой кнопки.
         self.assertFalse(sent)
         state["auto_timer"].callback()
         self.assertEqual(len(sent), 1)
@@ -1010,7 +987,7 @@ class LayoutTest(unittest.TestCase):
         sent = []
         owner.setCommand = lambda *args: sent.append(args)
         owner.currentAccount = 1
-        timer.callback()  # owner reused before the next layout
+        timer.callback()  # Панель уже принадлежит другому аккаунту.
         self.assertFalse(sent)
         plugin.update_view(owner)
         self.assertNotIn(id(owner), plugin.states)
@@ -1025,21 +1002,20 @@ class LayoutTest(unittest.TestCase):
 
         def add(view, params):
             if attached:
-                raise RuntimeError("second add failed")
+                raise RuntimeError("Не удалось добавить вторую кнопку")
             view.parent = owner
             attached.append(view)
 
         owner.addView = add
-        with self.assertRaisesRegex(RuntimeError, "second add failed"):
+        with self.assertRaisesRegex(RuntimeError, "Не удалось добавить вторую кнопку"):
             plugin.make_state(owner, edit, "0:123")
         self.assertIsNone(attached[0].parent)
         self.assertFalse(plugin.states)
         self.assertEqual(panel.getAlpha(), 0.7)
 
     def test_custom_seconds_parsing_and_reset(self):
-        storage = {"auto_interval": 2}  # custom entry in the test namespace
+        storage = {"auto_interval": 2}  # «Своё время…» в тестовом списке.
         plugin = self.make_plugin(storage=storage)
-        # Parsing: dot, comma, integer, below-minimum and garbage all handled.
         for raw, expected in (
             ("0.5", 0.5), ("0,25", 0.25), ("2", 2.0), (" 1.5 ", 1.5),
             ("0.04", 0), ("abc", 0), ("", 0), ("-1", 0), ("0", 0),
@@ -1047,7 +1023,6 @@ class LayoutTest(unittest.TestCase):
         ):
             plugin.set_setting("auto_custom_seconds", raw)
             self.assertEqual(plugin.custom_seconds(), expected, f"parse {raw!r}")
-        # Label renders the Telegram-style phrase.
         plugin.set_setting("auto_custom_seconds", "0.25")
         self.assertEqual(plugin.custom_interval_label(), "Своё время… • каждые 0.25 секунды")
         plugin.set_setting("auto_custom_seconds", "")
@@ -1074,7 +1049,7 @@ class LayoutTest(unittest.TestCase):
             (0.125, "каждые 0.125 секунды"),
         )
         for seconds, expected in phrases:
-            self.assertEqual(plugin.interval_phrase(seconds), expected, f"phrase for {seconds}")
+            self.assertEqual(plugin.interval_phrase(seconds), expected, f"Подпись интервала {seconds} с")
 
     def test_settings_custom_select_opens_input(self):
         plugin = self.make_plugin(storage={})
@@ -1082,15 +1057,12 @@ class LayoutTest(unittest.TestCase):
         def scheduled_names():
             return [getattr(token.callback, "__name__", "") for token in plugin._auto_scheduled]
 
-        # Selecting «Своё время…» always opens the input (value editable again).
         plugin.auto_interval_changed(2)
         self.assertIn("show_custom_input", scheduled_names())
-        plugin._auto_scheduled[0].callback()  # runs without a fragment: bulletin, no crash
-        # Even with a valid value stored, re-selecting reopens the input for editing.
+        plugin._auto_scheduled[0].callback()  # Открытого чата нет.
         plugin.set_setting("auto_custom_seconds", "5")
         plugin.auto_interval_changed(2)
         self.assertEqual(scheduled_names().count("show_custom_input"), 2)
-        # Preset selection never opens the dialog.
         plugin.auto_interval_changed(0)
         self.assertEqual(scheduled_names().count("show_custom_input"), 2)
 

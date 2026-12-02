@@ -1,4 +1,4 @@
-"""Package the single-file exteraGram plugin without changing its bytes."""
+"""Собирает плагин для exteraGram или проверяет, что он совпадает с исходником."""
 
 import argparse
 from pathlib import Path
@@ -11,19 +11,19 @@ PACKAGE = ROOT / "dist" / "rc_button.plugin"
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--check", action="store_true", help="verify the existing package without writing")
+    parser.add_argument("--check", action="store_true", help="проверить готовый файл без пересборки")
     args = parser.parse_args()
 
     source = SOURCE.read_bytes()
     compile(source, str(SOURCE), "exec")
     if args.check:
         if not PACKAGE.is_file() or PACKAGE.read_bytes() != source:
-            parser.exit(1, "Package missing or stale. Run: python scripts/build.py\n")
-        print("dist/rc_button.plugin matches src/rc_button.py")
+            parser.exit(1, "Файл плагина отсутствует или устарел. Запусти: python scripts/build.py\n")
+        print("dist/rc_button.plugin совпадает с src/rc_button.py")
     else:
         PACKAGE.parent.mkdir(exist_ok=True)
         PACKAGE.write_bytes(source)
-        print("Built dist/rc_button.plugin")
+        print("Готово: dist/rc_button.plugin")
 
 
 if __name__ == "__main__":

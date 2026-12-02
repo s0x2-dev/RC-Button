@@ -231,8 +231,7 @@ class RcButtonPlugin(BasePlugin):
             self.settings_changed()
             return
         if index == CUSTOM_INTERVAL_INDEX:
-            # Выбрано «Своё время…» — всегда открываем окно ввода,
-            # даже если значение уже сохранено (его можно поменять).
+            # Повторный выбор «Своё время…» позволяет исправить сохранённый интервал.
             run_on_ui_thread(self.show_custom_input)
         self.settings_changed()
 
@@ -251,7 +250,7 @@ class RcButtonPlugin(BasePlugin):
         return AUTO_INTERVALS[index][1]
 
     def custom_seconds(self):
-        """Дробное время (0.5, 0,25) из поля «Своё время…»; 0 = не задано."""
+        """Возвращает интервал в секундах или 0, если значение пустое или недопустимое."""
         raw = str(self.get_setting("auto_custom_seconds", "") or "").strip().replace(",", ".")
         if not raw:
             return 0
@@ -273,8 +272,7 @@ class RcButtonPlugin(BasePlugin):
         return str(seconds).removesuffix(".0")
 
     def interval_phrase(self, seconds):
-        """«каждые 30 секунд» / «каждую минуту» / «каждые 1.5 часа»."""
-        # Use a larger unit only when it can express the exact delay in at most three decimals.
+        # Показываем минуты или часы, если интервал можно записать точно, максимум с тремя знаками после запятой.
         millis = round(seconds * 1000)
         if seconds >= 3600 and millis % 3600 == 0:
             value, forms, single = (millis // 3600) / 1000, ("час", "часа", "часов"), "каждый час"
@@ -300,7 +298,7 @@ class RcButtonPlugin(BasePlugin):
         timer = state.get("auto_timer")
         if timer is not None:
             timer.cancel()
-        # Java runOnUIThread принимает long: дробные секунды округляем в int мс.
+        # runOnUIThread принимает задержку в целых миллисекундах.
         delay_ms = max(50, int(round(delay_seconds * 1000)))
 
         def fire():
@@ -320,7 +318,7 @@ class RcButtonPlugin(BasePlugin):
             self.arm_auto(state)
             return
         owner = state["owner"]
-        # Invalid imported values must not opt the user into background sending.
+        # Некорректное значение из старых настроек не должно разрешать отправку в фоне.
         visible_only = self.get_setting("auto_visible_only", True) not in (False, 0)
         on_screen = self.chat_on_screen(owner)
         if not owner.isAttachedToWindow() or (visible_only and not on_screen):
@@ -449,8 +447,7 @@ class RcButtonPlugin(BasePlugin):
         state["toggle"] = toggle
         button.setOnClickListener(OnClickListener(lambda view: self.send_command(state)))
         button.setOnLongClickListener(OnLongClickListener(lambda view: self.show_long_press_menu(state)))
-        # Keep the overlay outside the native input panel: its bot-menu touch
-        # dispatcher and animated margins must not affect the command button.
+        # Внутри панели ввода меню бота может перехватить нажатие на нашу кнопку.
         try:
             owner.addView(button, FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, AndroidUtilities.dp(48), Gravity.BOTTOM,
@@ -480,7 +477,7 @@ class RcButtonPlugin(BasePlugin):
             state.pop("position_listener", None)
 
     def update_view(self, owner):
-        # IME resizing can lay out the chat behind the modal. Reconcile it on dismiss.
+        # Клавиатура меняет размеры чата за диалогом. Обновим панель после его закрытия.
         if self._interval_dialog is not None:
             return
         identity = int(System.identityHashCode(owner))
@@ -536,20 +533,15 @@ class RcButtonPlugin(BasePlugin):
                 edit.setFocusable(False)
                 panel.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS)
                 owner.closeKeyboard()
-            # Preserve native measurements while hiding the whole input row.
-            # The replacement spans the row, including menu/emoji/mic space.
             panel = state["panel"]
-            # Alpha alone leaves native emoji/menu buttons touchable underneath.
-            # INVISIBLE keeps native measurements but removes their hit targets.
+            # Прозрачные кнопки всё ещё принимают нажатия. С INVISIBLE панель сохраняет размер и не мешает нажать /rc.
             if panel.getVisibility() != View.INVISIBLE:
                 panel.setVisibility(View.INVISIBLE)
             if panel.getAlpha() != 0.0:
                 panel.setAlpha(0.0)
             if button.getVisibility() != View.VISIBLE:
                 button.setVisibility(View.VISIBLE)
-            # The parent already draws the client's glass island, including its
-            # outer margins. Only replace its contents, not its background.
-            # Same 32 dp height and 8 dp vertical inset as BotCommandsMenuView.
+            # Высота и отступы такие же, как у штатной кнопки меню бота.
             inset = AndroidUtilities.dp(8)
             gap = AndroidUtilities.dp(8)
             height = min(AndroidUtilities.dp(32), max(1, panel.getHeight() - inset * 2))
@@ -565,7 +557,6 @@ class RcButtonPlugin(BasePlugin):
             self.place(toggle, right - height, top, height, height)
             for control in (button, toggle):
                 control.setTranslationY(panel.getTranslationY())
-            # Auto-send timer lives only while the big command button is shown.
             self.arm_auto(state)
         except Exception:
             if state:
@@ -581,8 +572,7 @@ class RcButtonPlugin(BasePlugin):
         if state["manual_input"]:
             self.update_view(owner)
             return
-        # Command mode is static between layout passes; only react if Telegram
-        # restored the hidden panel without a layout pass.
+        # Telegram иногда возвращает скрытую панель без пересчёта разметки.
         if state.get("hidden"):
             panel = state["panel"]
             if (panel.getVisibility() != View.INVISIBLE
@@ -641,11 +631,9 @@ class RcButtonPlugin(BasePlugin):
             self.restore(state)
             return
         anchor_left, anchor_top, anchor_right, anchor_bottom = self.relative_bounds(origin, position, anchor, unscaled=True)
-        # sendButton/sendButtonContainer are 100 dp wide with a right-aligned
-        # 48 dp action slot; attachButton already occupies exactly 48 dp.
+        # Контейнер кнопки отправки шире самой кнопки: она занимает крайние 48 dp справа.
         anchor_left = max(anchor_left, anchor_right - AndroidUtilities.dp(48))
-        # Other native trailing controls (scheduled messages, bot keyboard) also
-        # own their hit areas. Put the switch before the whole visible cluster.
+        # Оставляем доступ к клавиатуре бота и отложенным сообщениям.
         for name in ("botButton", "scheduledButton", "notifyButton"):
             control = get_private_field(owner, name)
             if control is not None and control.isShown() and control.getAlpha() > 0.1:
@@ -659,8 +647,7 @@ class RcButtonPlugin(BasePlugin):
             self.restore(state)
             return
         self.style_controls(state)
-        # Shrink the actual field, not its padding: Telegram's custom hint is
-        # measured separately and can ignore the normal TextView text padding.
+        # Подсказка Telegram не всегда учитывает внутренний отступ. Сужаем само поле.
         params = edit.getLayoutParams()
         current = int(params.rightMargin)
         if not state.get("inline") or current != state.get("reserved_margin"):
@@ -684,21 +671,17 @@ class RcButtonPlugin(BasePlugin):
         delta = None if previous_left is None else previous_left - new_left
         if (delta is not None and abs(delta) >= AndroidUtilities.dp(8)
                 and self.get_setting("animations", True)):
-            # Slot changes (paperclip -> send) slide instead of teleporting.
             toggle.setTranslationX(float(delta))
             toggle.animate().translationX(0.0).setDuration(150).setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT).start()
         elif delta:
-            # Small drift tracks native animations directly, without restarts.
             toggle.setTranslationX(0.0)
         self.place(toggle, new_left, int(top), size, size)
         state["toggle_left"] = new_left
 
     @staticmethod
     def trailing_anchor(owner):
-        # Telegram treats the attachment as gone below 0.5 alpha: attachButton
-        # itself drops touches there and crossfades into the send button.
-        # Deciding by visibility alone pinned the switch to the vacated
-        # paperclip slot while typing, leaving a dead gap before send.
+        # При смене скрепки на кнопку отправки Telegram перестаёт принимать нажатия
+        # на скрепку уже при alpha ≤ 0,5, хотя она ещё видна.
         attach = get_private_field(owner, "attachButton")
         if (attach is not None and attach.getVisibility() == View.VISIBLE
                 and attach.getWidth() > 0 and attach.getAlpha() > 0.5):
@@ -713,8 +696,7 @@ class RcButtonPlugin(BasePlugin):
         menu = get_private_field(state["owner"], "botCommandsMenuButton")
         if menu is None or not menu.isShown():
             return
-        # Measure a useful input width using the current font/scale. Hysteresis
-        # keeps the menu stable when its own collapse frees additional space.
+        # Свёрнутое меню занимает меньше места. Если сразу раскрыть его из-за этого, оно начнёт мигать.
         minimum = max(AndroidUtilities.dp(96), int(state["edit"].getPaint().measureText("Сообщение")) + AndroidUtilities.dp(12))
         if state.get("compact_menu"):
             reclaimed = state["menu_expanded_width"] - AndroidUtilities.dp(40)
@@ -768,8 +750,7 @@ class RcButtonPlugin(BasePlugin):
                 or self.states.get(int(System.identityHashCode(state["owner"]))) is not state):
             return
         animated = bool(self.get_setting("animations", True))
-        # Commit hit targets and mode immediately; animation is only decoration.
-        # Waiting for a fade-out drops fast taps and leaves stale overlay bounds.
+        # Переключаем режим до анимации, чтобы следующее нажатие сразу попало в нужную кнопку.
         self.restore(state)
         state["manual_input"] = manual_input
         self.remember_mode(state)
@@ -821,7 +802,7 @@ class RcButtonPlugin(BasePlugin):
                     or not state["edit"].isEnabled() or not owner.isAttachedToWindow()
                     or (not background and not owner.isShown())):
                 return False
-            # Native bot-command path preserves account, topic, reply and slow-mode handling.
+            # Штатная отправка учитывает аккаунт, тему чата, ответ и медленный режим.
             owner.setCommand(None, self.command(), False, False)
         except Exception:
             self.logger.exception("Не удалось отправить команду")
@@ -851,7 +832,7 @@ class RcButtonPlugin(BasePlugin):
         def pick(builder, which):
             if not self.active or not self.is_current_state(state):
                 return
-            which = int(which)  # Java Integer → Python int: raw == can fail
+            which = int(which)  # Из диалога приходит Java Integer.
             if which == CUSTOM_INTERVAL_INDEX:
                 if builder is not None:
                     builder.dismiss()
@@ -944,14 +925,12 @@ class RcButtonPlugin(BasePlugin):
             return
 
         try:
-            # Telegram sets the window's soft-input mode in onCreate. Set ours after show(),
-            # before the first window focus, so Android opens the IME for this dialog only.
+            # Telegram задаёт режим клавиатуры в onCreate, поэтому меняем его после show().
             native_dialog.findViewById(AndroidR.id.edit).requestFocus()
             params = WindowManager.LayoutParams
             native_dialog.getWindow().setSoftInputMode(params.SOFT_INPUT_STATE_ALWAYS_VISIBLE
                                                        | params.SOFT_INPUT_ADJUST_RESIZE)
         except Exception:
-            # Tapping the editable field still opens the IME normally.
             self.logger.exception(f"Своё время {__version__}: не удалось автоматически открыть клавиатуру")
 
     def _confirm_interval_number(self, builder, activity):
@@ -999,7 +978,7 @@ class RcButtonPlugin(BasePlugin):
     def _build_custom_field(self, context):
         from android.text import InputType
 
-        # exteraGram's own settings editor uses this widget; it opts out of Android autofill.
+        # Это поле из настроек exteraGram. На сборках без него берём обычный EditText.
         try:
             from org.telegram.ui.Components import EditTextBoldCursor
         except ImportError:
@@ -1010,11 +989,9 @@ class RcButtonPlugin(BasePlugin):
         else:
             field = EditTextBoldCursor(context)
         if Build.VERSION.SDK_INT >= 29:
-            # An interval is transient. Don't enqueue system content-capture updates as it changes.
             field.setImportantForContentCapture(View.IMPORTANT_FOR_CONTENT_CAPTURE_NO)
         field.setId(AndroidR.id.edit)
-        # Keep the settings widget's text editor. Only advertise a decimal keypad to the IME:
-        # setInputType(NUMBER) would also install a locale-specific DigitsKeyListener.
+        # Оставляем поле текстовым, чтобы оно принимало и точку, и запятую. Цифровую клавиатуру задаём отдельно.
         field.setInputType(InputType.TYPE_CLASS_TEXT)
         field.setSingleLine(True)
         # setSingleLine включает прокрутку. Без этой строки центрированные цифры
@@ -1029,7 +1006,6 @@ class RcButtonPlugin(BasePlugin):
         field.setTextColor(Theme.getColor(Theme.key_dialogTextBlack))
         field.setHintTextColor(Theme.getColor(Theme.key_dialogTextGray2))
         try:
-            # Match the cursor and underline drawn by the «Своя команда» settings widget.
             active_color = Theme.getColor(Theme.key_windowBackgroundWhiteInputFieldActivated)
             field.setCursorColor(active_color)
             field.setLineColors(Theme.getColor(Theme.key_windowBackgroundWhiteInputField), active_color,
